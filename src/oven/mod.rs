@@ -235,6 +235,8 @@ pub struct Oven<T: MemoryView + 'static> {
     // (and its mappings) is dropped before the buffers.
     stack_area: Option<HostArea>,
     data_area: Option<HostArea>,
+    /// A page where calls return to (see `map_exit_page`).
+    exit_area: Option<HostArea>,
     mem: OwnedMem<T>,
 }
 
@@ -292,6 +294,7 @@ impl<T: MemoryView + 'static> Oven<T> {
             sp: None,
             stack_area: None,
             data_area: None,
+            exit_area: None,
             mem: OwnedMem::new(Box::new(mem)),
         }
         .install_hooks()
@@ -383,8 +386,40 @@ impl<T: MemoryView + 'static> Oven<T> {
         if !self.areas_mapped {
             self.map_areas()?;
         }
+        self.map_exit_page(ret_addr)?;
         self.reset_frame(ret_addr)?;
         Ok(self)
+    }
+
+    /// Maps a page where the call returns to, if nothing is mapped there. Unicorn stops at the
+    /// return address without running anything there, but it builds a small block to stop
+    /// with, and caches it only on a mapped page: on an unmapped one (a sentinel address) it
+    /// builds a new one every call, into the translated-code buffer, where the space stays
+    /// taken until the whole buffer is flushed.
+    fn map_exit_page(&mut self, ret_addr: u64) -> Result<()> {
+        let page_size = self.faults.page_size;
+        let page = ret_addr & !(page_size - 1);
+
+        if self.exit_area.as_ref().is_some_and(|a| a.base == page) {
+            return Ok(());
+        }
+
+        let taken = self.faults.pages.try_borrow().map_err(|_| "page set is busy")?.contains(&page)
+            || [&self.stack_area, &self.data_area].iter().any(|a| a.as_ref().is_some_and(|a| page < a.base + a.len as u64 && a.base < page + page_size));
+
+        if let Some(old) = self.exit_area.take() {
+            self.unicorn
+                .mem_unmap(old.base, old.len as u64)
+                .map_err(|_| "unable to unmap the previous return page")?;
+        }
+
+        // something else there (the return address is real code or data): nothing to do; a
+        // failed mapping only costs the block per call again
+        if !taken {
+            self.exit_area = HostArea::map(&mut self.unicorn, page, page_size, Prot::READ | Prot::EXEC).ok();
+        }
+
+        Ok(())
     }
 
     pub fn params(&mut self, params: Parameters<'_>) -> Result<&mut Self> {
