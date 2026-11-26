@@ -58,6 +58,8 @@ struct FaultState {
     page_size: u64,
     /// Every page the fault hooks mapped from process memory.
     pages: RefCell<BTreeSet<u64>>,
+    /// Of those, the ones mapped for an instruction fetch (code: kept by `invalidate_data`).
+    code: RefCell<BTreeSet<u64>>,
     /// Reused page buffer, so a fault does not allocate.
     buf: RefCell<Box<[u8]>>,
     /// The access that could not be satisfied in the last run.
@@ -280,6 +282,7 @@ impl<T: MemoryView + 'static> Oven<T> {
             faults: Rc::new(FaultState {
                 page_size: page_size as u64,
                 pages: RefCell::new(BTreeSet::new()),
+                code: RefCell::new(BTreeSet::new()),
                 buf: RefCell::new(vec![0u8; page_size].into_boxed_slice()),
                 fault: Cell::new(None),
             }),
@@ -588,6 +591,17 @@ impl<T: MemoryView + 'static> Oven<T> {
         self.unmap_faulted(|_| false)
     }
 
+    /// Like [`invalidate`](Self::invalidate), but keeps the pages code was fetched from, so
+    /// their translations stay valid. Unmapping a code page throws its translated code away and
+    /// the next call translates it again into unicorn's code buffer, where the space stays
+    /// taken until the whole buffer is flushed: per frame, that fills the buffer, and costs the
+    /// translation every time. Code that changes at run time (unpacked, patched) needs
+    /// [`invalidate`](Self::invalidate).
+    pub fn invalidate_data(&mut self) -> Result<()> {
+        let code = self.faults.code.try_borrow().map_err(|_| "page set is busy")?.clone();
+        self.unmap_faulted(|page| code.contains(&page))
+    }
+
     /// Like [`invalidate`](Self::invalidate), but keeps pages that overlap
     /// `[base, base + size)`, e.g. the module holding the code and constants.
     pub fn invalidate_keep(&mut self, base: impl Into<Address>, size: umem) -> Result<()> {
@@ -722,6 +736,10 @@ impl<T: MemoryView + 'static> Oven<T> {
             }
         });
 
+        if let Ok(mut code) = self.faults.code.try_borrow_mut() {
+            code.retain(|p| pages.contains(p));
+        }
+
         match failed {
             Some(page) => Err(format!("unable to unmap page at 0x{:x}", page)),
             None => Ok(()),
@@ -762,7 +780,15 @@ impl<T: MemoryView + 'static> Oven<T> {
                     // `emu_start`, which holds `&mut Oven`, so nothing else borrows it.
                     let mem = unsafe { &mut *mem_ptr };
                     match faults.map_range(emu, mem, addr, size) {
-                        Ok(()) => true,
+                        Ok(()) => {
+                            if access == Access::Fetch {
+                                let page = addr & !(faults.page_size - 1);
+                                if let Ok(mut code) = faults.code.try_borrow_mut() {
+                                    code.insert(page);
+                                }
+                            }
+                            true
+                        }
                         Err(_) => {
                             faults.fault.set(Some((access, addr)));
                             // stop emulation; `emu_start` returns the error

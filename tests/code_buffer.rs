@@ -36,4 +36,8 @@ fn the_code_buffer_stays_bounded() {
     // built again every call (~350 bytes each)
     let g = growth(30_000, |o| o.invalidate_keep(Address::from(CODE), PAGE as _).unwrap());
     assert!(g < 4.0, "invalidate_keep: +{g:.1} MB");
+
+    // every page but code
+    let g = growth(30_000, |o| o.invalidate_data().unwrap());
+    assert!(g < 4.0, "invalidate_data: +{g:.1} MB");
 }

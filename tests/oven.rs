@@ -376,3 +376,21 @@ fn limit_is_enforced_after_switching_from_zero() {
     oven.max_instructions(10);
     assert!(run_loop(&mut oven).is_err());
 }
+
+#[test]
+fn invalidate_data_keeps_code_pages() {
+    let mut oven = cmp_oven(5);
+    assert!(probe(&mut oven, SHAPE, &sphere(5)).unwrap());
+    assert_eq!(oven.mapped_page_count(), 2); // code + shape
+
+    // code stays (its translation too), data is read again
+    oven.invalidate_data().unwrap();
+    assert_eq!(oven.mapped_page_count(), 1);
+    assert!(probe(&mut oven, SHAPE, &sphere(5)).unwrap());
+    assert_eq!(oven.mapped_page_count(), 2);
+
+    // invalidate still drops everything
+    oven.invalidate().unwrap();
+    assert_eq!(oven.mapped_page_count(), 0);
+    assert!(probe(&mut oven, SHAPE, &sphere(5)).unwrap());
+}
