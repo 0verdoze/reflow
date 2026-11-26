@@ -29,6 +29,12 @@ pub type Result<T> = std::result::Result<T, String>;
 
 const DATA_SIZE: usize = size::mb(128);
 
+/// Size of unicorn's translated-code buffer (`UC_CTL_TCG_BUFFER_SIZE`). Unicorn's default on
+/// 64-bit hosts is 1 GiB; translations are appended to it until it's full and only then
+/// flushed, so the memory it has touched (on Windows: committed, 4 MiB at a time) only grows
+/// toward that. Code is translated again after every unmap of its page.
+pub const DEFAULT_TCG_BUFFER_SIZE: u32 = size::mb(32) as u32;
+
 /// Default value for [`Oven::max_instructions`].
 pub const DEFAULT_MAX_INSTRUCTIONS: usize = 100_000;
 
@@ -261,12 +267,29 @@ unsafe impl<T: MemoryView + 'static> Send for Oven<T> {}
 
 impl<T: MemoryView + 'static> Oven<T> {
     pub fn new(arch: ArchitectureIdent, mem: T) -> Result<Self> {
+        Self::with_tcg_buffer_size(arch, mem, DEFAULT_TCG_BUFFER_SIZE)
+    }
+
+    /// Like [`new`](Self::new), with the translated-code buffer this big (bytes; see
+    /// [`DEFAULT_TCG_BUFFER_SIZE`]).
+    pub fn with_tcg_buffer_size(arch: ArchitectureIdent, mem: T, tcg_buffer_size: u32) -> Result<Self> {
         let arch: OvenArchitecture = arch.try_into()?;
         let unicorn = Unicorn::new(
             arch.unicorn_arch(),
             arch.unicorn_mode() | arch.unicorn_endianess(),
         )
         .map_err(|_| "failed to instantiate emulator")?;
+        // before anything initialises the engine (the page size query below does)
+        let set = unsafe {
+            uc_ctl(
+                unicorn.get_handle(),
+                ControlType(ControlType::TCG_BUFFER_SIZE.0 | ControlType::IO_WRITE.0),
+                tcg_buffer_size,
+            )
+        };
+        if set != uc_error::OK {
+            return Err(format!("unable to set the translation buffer size: {:?}", set));
+        }
         let page_size = unicorn
             .query(Query::PAGE_SIZE)
             .map_err(|_| "unable to query emulator page size")?;

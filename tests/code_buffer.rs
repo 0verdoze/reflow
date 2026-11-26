@@ -6,6 +6,7 @@ mod common;
 use common::*;
 
 use memflow::prelude::v1::Address;
+use reflow::oven::DEFAULT_TCG_BUFFER_SIZE;
 
 /// Resident memory (MB).
 fn rss_mb() -> f64 {
@@ -40,4 +41,9 @@ fn the_code_buffer_stays_bounded() {
     // every page but code
     let g = growth(30_000, |o| o.invalidate_data().unwrap());
     assert!(g < 4.0, "invalidate_data: +{g:.1} MB");
+
+    // everything, code too: translated again every call (~1.4 KB each), within the cap
+    let cap = DEFAULT_TCG_BUFFER_SIZE as f64 / 1048576.0;
+    let g = growth(60_000, |o| o.invalidate().unwrap());
+    assert!(g < cap + 16.0, "invalidate: +{g:.1} MB (cap {cap} MB)");
 }
