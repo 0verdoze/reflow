@@ -7,11 +7,13 @@ edition = "2018"
 [dependencies]
 memflow = { version = "0.2", features = ["plugins"] }
 log = "0.4"
-unicorn-engine = "2.1.5"
+unicorn-engine = { version = "2.1.5", default-features = false }
 capstone = { version = "0.11", optional = true }
 
 [features]
 # Per-instruction disassembly via `Oven::trace(true)`.
+default = ["arch_all"]
+arch_all = ["unicorn-engine/arch_all"]
 trace = ["capstone"]
 
 [dev-dependencies]
